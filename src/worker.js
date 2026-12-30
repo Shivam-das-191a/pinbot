@@ -83,7 +83,7 @@ export default {
       const day = Math.max(0, Math.floor((Date.now() - Date.parse(start)) / 86400000));
 
       // new posts (after START_DATE)
-      const fresh = await posts(env, label, { 'published-min': start, 'max-results': '10' });
+      const fresh = await posts(env, label, { 'published-min': start, 'max-results': '25' });
       // old posts: today's batch and yesterday's batch
       const old = await posts(env, label, {
         'published-max': start,
@@ -91,7 +91,15 @@ export default {
         'max-results': String(day ? perDay * 2 : perDay),
       });
 
-      const body = items([...fresh, ...old], maxImages).map(x => `<item>
+      // Pinterest publishes the oldest date first, so old posts get the
+      // current time: new posts (earlier time) are then pinned before them
+      const now = new Date().toUTCString();
+      const list = [
+        ...items(fresh, maxImages),
+        ...items(old, maxImages).map(x => ({ ...x, date: now })),
+      ];
+
+      const body = list.map(x => `<item>
 <title>${xml(x.title)}</title>
 <link>${xml(x.link)}</link>
 <guid isPermaLink="false">${xml(x.img)}</guid>

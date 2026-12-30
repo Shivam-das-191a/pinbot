@@ -28,3 +28,13 @@ assert.deepEqual(images('<img src="https://lh3.googleusercontent.com/abc=w400-h3
 const [pin] = items([{ ...entry, content: { $t: '<img alt="Red car" src="https://x.com/c.jpg">' } }], 5);
 assert.ok(pin.desc.startsWith('Red car. '));
 console.error('IMAGE FIX TESTS PASSED');
+
+const mk = (name, date) => ({ title: { $t: name }, content: { $t: `<img src="https://x.com/${name}.jpg">` },
+  published: { $t: date }, link: [{ rel: 'alternate', href: 'https://www.shivam-das.online/' + name }] });
+globalThis.fetch = async u => new Response(JSON.stringify({ feed: { entry:
+  u.includes('published-max') ? [mk('oldpost', '2025-01-01T00:00:00Z')] : [mk('newpost', '2026-12-30T00:00:00Z')] } }));
+const xmlOut = await (await worker.fetch(new Request('https://pins.shivam-das.online/feed.xml'), env)).text();
+const [newDate, oldDate] = [...xmlOut.matchAll(/<pubDate>(.*?)<\/pubDate>/g)].map(m => Date.parse(m[1]));
+assert.ok(xmlOut.indexOf('newpost') < xmlOut.indexOf('oldpost'));
+assert.ok(newDate < oldDate);
+console.error('NEW FIRST TEST PASSED');
