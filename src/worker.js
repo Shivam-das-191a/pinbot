@@ -92,8 +92,45 @@ function altTexts(html, opts) {
   return map;
 }
 
-const goodAlt = a => !!a && a.length >= 15 && a.trim().split(/\s+/).length >= 3
-  && !/\.(jpe?g|png|webp)$/i.test(a);
+/** Alt usable as pin title: real words, not filenames/camera codes. */
+export function goodAlt(a) {
+  if (!a) return false;
+  const s = String(a).trim();
+  if (s.length < 15) return false;
+  if (s.trim().split(/\s+/).length < 3) return false;
+  if (/\.(jpe?g|png|webp|gif|bmp)$/i.test(s)) return false;
+  if (/^(IMG|DSC|DCIM|Screenshot|image|photo)[_\s-]?\d+/i.test(s)) return false;
+  if (/^[_\-\d\s]+$/.test(s)) return false;
+  return true;
+}
+
+/** Prefer sentence boundary when cutting description. */
+export function smartCut(s, n) {
+  const t = String(s || '').replace(/\s+/g, ' ').trim();
+  if (t.length <= n) return t;
+  const slice = t.slice(0, n - 1);
+  const at = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('? '), slice.lastIndexOf('! '), slice.lastIndexOf('; '));
+  if (at >= Math.floor(n * 0.5)) return slice.slice(0, at + 1).trim();
+  return slice.replace(/\s+\S*$/, '') + '…';
+}
+
+/** Build pin title: good alt, else post title + short disambiguator from index. */
+export function pinTitle(postTitle, alt, imageIndex) {
+  if (goodAlt(alt)) return cut(alt, 100);
+  const base = cut(postTitle || 'Update', 90);
+  if (imageIndex > 0) return cut(`${base} (${imageIndex + 1})`, 100);
+  return base;
+}
+
+/** Description: optional alt + article snippet + topics. */
+export function pinDesc(htmlPlain, alt, tags) {
+  const parts = [];
+  if (alt && alt.length >= 8 && !/\.(jpe?g|png|webp)$/i.test(alt)) parts.push(alt.replace(/\.+$/, ''));
+  if (htmlPlain) parts.push(smartCut(htmlPlain, 350));
+  if (tags) parts.push('Topics: ' + tags);
+  return smartCut(parts.filter(Boolean).join('. '), 500);
+}
+
 
 /**
  * Stable image identity for dedupe + guid (strip size/cache query, normalize Blogger thumbs).
@@ -237,17 +274,21 @@ export function items(entries, maxImages, opts = {}) {
     const html = p.content?.$t || p.summary?.$t || '';
     const link = p.link?.find(l => l.rel === 'alternate')?.href;
     if (!link) return [];
-    const title = cut(plain(p.title?.$t || ''), 100);
+    const postTitle = plain(p.title?.$t || '');
     const tags = (p.category || []).map(c => c.term).slice(0, 5).join(', ');
-    const desc = cut([cut(plain(html), 350), tags && 'Topics: ' + tags].filter(Boolean).join(' '), 500);
+    const bodyPlain = plain(html);
     const alts = altTexts(html, opts);
-    return images(html, maxImages, opts).map((img) => ({
-      title: goodAlt(alts.get(img)) ? cut(alts.get(img), 100) : title,
-      img,
-      desc: alts.get(img) ? cut(alts.get(img) + '. ' + desc, 500) : desc,
-      link,
-      date: new Date(p.published.$t).toUTCString(),
-    }));
+    const imgs = images(html, maxImages, opts);
+    return imgs.map((img, i) => {
+      const alt = alts.get(img) || '';
+      return {
+        title: pinTitle(postTitle, alt, i),
+        img,
+        desc: pinDesc(bodyPlain, alt, tags),
+        link,
+        date: new Date(p.published.$t).toUTCString(),
+      };
+    });
   });
 }
 
@@ -269,17 +310,32 @@ export function bloggerLabelPath(label) {
   return s ? '/-/' + encodeURIComponent(s) : '';
 }
 
-async function posts(env, label, query) {
+export async function posts(env, label, query, { timeoutMs = 12000 } = {}) {
   const path = '/feeds/posts/default' + bloggerLabelPath(label);
   const url = env.SITE + path + '?' + new URLSearchParams({ alt: 'json', orderby: 'published', ...query });
-  const res = await fetch(url);
-  if (!res.ok) throw new Error('Blogger feed error ' + res.status);
-  return (await res.json()).feed.entry || [];
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) return { ok: false, entries: [], status: res.status };
+    const data = await res.json();
+    return { ok: true, entries: data.feed?.entry || [], status: res.status };
+  } catch {
+    return { ok: false, entries: [], status: 0 };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export default {
   async fetch(request, env) {
-    const match = new URL(request.url).pathname.match(/^\/feed(?:\/([^/]+))?\.xml$/);
+    const pathName = new URL(request.url).pathname;
+    if (pathName === '/healthz' || pathName === '/health') {
+      return new Response(JSON.stringify({ ok: true, service: 'pinbot', time: Math.floor(Date.now() / 1000) }), {
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+    const match = pathName.match(/^\/feed(?:\/([^/]+))?\.xml$/);
     if (!match) {
       return new Response('Use /feed.xml or /feed/LABEL.xml (label must match Blogger exactly, including spaces and capital letters)', {
         status: 404,
@@ -312,25 +368,24 @@ export default {
         allowExternal: allowExt,
       };
 
-      const fresh = await posts(env, label, {
-        'published-min': start,
-        'max-results': String(freshMax),
-      });
-      const old = await posts(env, label, {
-        'published-max': start,
-        ...oldBatchQuery(day, perDay),
-      });
+      // parallel Blogger calls; soft-fail so one side can still fill the feed
+      const timeoutMs = Math.max(3000, Number(env.BLOGGER_TIMEOUT_MS || 12000));
+      const [freshRes, oldRes] = await Promise.all([
+        posts(env, label, { 'published-min': start, 'max-results': String(freshMax) }, { timeoutMs }),
+        posts(env, label, { 'published-max': start, ...oldBatchQuery(day, perDay) }, { timeoutMs }),
+      ]);
+      if (!freshRes.ok && !oldRes.ok) {
+        return new Response('Feed temporarily unavailable', {
+          status: 502,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        });
+      }
 
-      // Fresh keep real published dates; archive batch stamped "now" then staggered
-      // so Pinterest (oldest-first) still pins fresh before archive, and archive order is stable
       const base = Date.now();
-      const freshItems = items(fresh, maxImages, imgOpts);
-      const oldItems = staggerPubDates(
-        items(old, maxImages, imgOpts),
-        base,
-        1000,
-      );
+      const freshItems = items(freshRes.entries, maxImages, imgOpts);
+      const oldItems = staggerPubDates(items(oldRes.entries, maxImages, imgOpts), base, 1000);
       const list = capPins(dedupePins([...freshItems, ...oldItems]), pinCap);
+      const cacheSec = Math.max(60, Number(env.CACHE_MAX_AGE || 300));
 
       const body = list.map(x => `<item>
 <title>${xml(x.title)}</title>
@@ -354,9 +409,11 @@ export default {
 ${body}
 </channel></rss>`, { headers: {
         'content-type': 'application/rss+xml; charset=utf-8',
-        'cache-control': 'public, max-age=300',
+        'cache-control': `public, max-age=${cacheSec}`,
         'x-pin-count': String(list.length),
         'x-pin-cap': String(pinCap),
+        'x-pin-fresh-ok': freshRes.ok ? '1' : '0',
+        'x-pin-old-ok': oldRes.ok ? '1' : '0',
         ...(label ? { 'x-pin-label': label } : {}),
         ...(emptyLabel ? { 'x-pin-label-empty': '1' } : {}),
       } });

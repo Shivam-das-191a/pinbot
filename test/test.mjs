@@ -270,3 +270,47 @@ await worker.fetch(new Request('https://pins.shivam-das.online/feed/Roblox.xml')
 assert.ok(globalThis.__lastBlogUrl.includes('/-/Roblox'), globalThis.__lastBlogUrl);
 console.error('6.4 LABEL PATH TEST PASSED');
 console.error('SECTION 6 ALL PASSED');
+
+import { goodAlt, smartCut, pinTitle, pinDesc } from '../src/worker.js';
+
+assert.equal(goodAlt('Red sports car on a road'), true);
+assert.equal(goodAlt('IMG_2041.jpg'), false);
+assert.equal(goodAlt('DSC_0001'), false);
+assert.equal(goodAlt('photo'), false);
+console.error('7 GOODALT TEST PASSED');
+
+assert.ok(smartCut('Hello world is fine. More text here that goes on and on forever really yes.', 40).includes('fine.'));
+assert.equal(pinTitle('My Post', 'IMG_99.jpg', 1), 'My Post (2)');
+assert.equal(pinTitle('My Post', 'A beautiful sunset over the ocean waves', 0).startsWith('A beautiful'), true);
+assert.ok(pinDesc('Article body here.', 'Nice alt text here', 'Tech').includes('Topics: Tech'));
+console.error('7 TITLE DESC TEST PASSED');
+
+// 8 healthz
+const hz = await worker.fetch(new Request('https://pins.shivam-das.online/healthz'), env);
+assert.equal(hz.status, 200);
+const hzj = await hz.json();
+assert.equal(hzj.ok, true);
+assert.equal(hzj.service, 'pinbot');
+console.error('8 HEALTHZ TEST PASSED');
+
+// 8 partial: one blogger call fails
+let n = 0;
+globalThis.fetch = async () => {
+  n++;
+  if (n === 1) throw new Error('network');
+  return new Response(JSON.stringify({
+    feed: { entry: [{
+      title: { $t: 'Ok' },
+      content: { $t: '<img src="https://cdn.example.com/a.jpg">' },
+      published: { $t: '2026-12-30T12:00:00Z' },
+      link: [{ rel: 'alternate', href: 'https://www.shivam-das.online/p/ok' }],
+    }] },
+  }));
+};
+const partial = await worker.fetch(new Request('https://pins.shivam-das.online/feed.xml'), {
+  ...env, ALLOW_EXTERNAL_IMAGES: '1',
+});
+assert.equal(partial.status, 200);
+assert.ok(Number(partial.headers.get('x-pin-count')) >= 1);
+console.error('8 PARTIAL FEED TEST PASSED');
+console.error('SECTION 7+8 ALL PASSED');
