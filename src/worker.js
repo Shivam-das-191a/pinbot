@@ -1,11 +1,48 @@
 const xml = s => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
   .replace(/[<>&'"]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;',"'":'&apos;','"':'&quot;'}[c]));
 
-const decode = s => s.replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+/** Decode HTML entities in URLs/text (named + numeric). Order: &amp; last. */
+export function decode(s) {
+  let out = String(s);
+  // numeric decimal and hex first
+  out = out.replace(/&#x([0-9a-fA-F]+);/g, (_, h) => {
+    const n = parseInt(h, 16);
+    return n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+  });
+  out = out.replace(/&#([0-9]+);/g, (_, d) => {
+    const n = Number(d);
+    return n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+  });
+  out = out.replace(/&nbsp;/gi, ' ').replace(/&quot;/gi, '"').replace(/&apos;/gi, "'")
+    .replace(/&#39;/g, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&');
+  // residual &amp; sequences (double-encoded)
+  while (out.includes('&amp;')) out = out.replace(/&amp;/gi, '&');
+  return out;
+}
 
 const plain = h => decode(h.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' '))
   .replace(/\s+/g, ' ').trim();
+
+
+/** MIME from URL path (ignore query). */
+export function mimeForImage(url) {
+  try {
+    const path = new URL(url).pathname.toLowerCase();
+    if (path.endsWith('.png')) return 'image/png';
+    if (path.endsWith('.webp')) return 'image/webp';
+    if (path.endsWith('.gif')) return 'image/gif';
+    if (path.endsWith('.jpg') || path.endsWith('.jpeg')) return 'image/jpeg';
+  } catch { /* ignore */ }
+  return 'image/jpeg';
+}
+
+/** Normalize image URL for RSS: full decode, no double &amp; in attribute after xml(). */
+export function safeImgUrl(url) {
+  let u = decode(String(url || '')).replace(/^\/\//, 'https://').trim();
+  while (u.includes('&amp;')) u = u.replace(/&amp;/gi, '&');
+  return u;
+}
 
 const cut = (s, n) => s.length <= n ? s : s.slice(0, n - 1).replace(/\s+\S*$/, '') + '…';
 
@@ -138,7 +175,7 @@ export function images(html, max, opts = {}) {
       }
       url = url.replace(/\/s\d+\//, '/s1600/').replace(/=s\d+$/, '=s1600');
     }
-    out.add(url);
+    out.add(safeImgUrl(url));
     if (out.size >= max) break;
   }
   return [...out];
@@ -210,11 +247,11 @@ export default {
       const body = list.map(x => `<item>
 <title>${xml(x.title)}</title>
 <link>${xml(x.link)}</link>
-<guid isPermaLink="false">${xml(x.img)}</guid>
+<guid isPermaLink="false">${xml(safeImgUrl(x.img))}</guid>
 <pubDate>${x.date}</pubDate>
 <description>${xml(x.desc)}</description>
-<enclosure url="${xml(x.img)}" type="image/${/\.png(\?|$)/i.test(x.img) ? 'png' : 'jpeg'}" length="0"/>
-<media:content url="${xml(x.img)}" medium="image"/>
+<enclosure url="${xml(safeImgUrl(x.img))}" type="${mimeForImage(safeImgUrl(x.img))}" length="0"/>
+<media:content url="${xml(safeImgUrl(x.img))}" medium="image"/>
 </item>`).join('\n');
 
       return new Response(`<?xml version="1.0" encoding="UTF-8"?>
@@ -230,7 +267,7 @@ ${body}
         'x-pin-cap': String(pinCap),
       } });
     } catch (e) {
-      return new Response(e.message, { status: 502 });
+      return new Response('Feed temporarily unavailable', { status: 502, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
   },
 };

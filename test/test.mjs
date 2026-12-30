@@ -89,3 +89,49 @@ console.error('DEDUPE TEST PASSED');
 
 assert.equal((await worker.fetch(new Request('https://pins.shivam-das.online/'), env)).status, 404);
 console.error('ALL IMAGE POLICY TESTS PASSED');
+
+import { decode, mimeForImage, safeImgUrl } from '../src/worker.js';
+
+// 3.1 / 3.2 decode
+assert.equal(decode('a=1&amp;b=2'), 'a=1&b=2');
+assert.equal(decode('a=1&amp;amp;b=2'), 'a=1&b=2');
+assert.equal(decode('&#x2F;path'), '/path');
+assert.equal(decode('&#47;path'), '/path');
+assert.equal(decode('&apos;x&apos;'), "'x'");
+assert.equal(safeImgUrl('https://x.com/a.jpg?quality=70&amp;strip=all'), 'https://x.com/a.jpg?quality=70&strip=all');
+// xml escape of safe url should be single &amp;
+assert.ok(!safeImgUrl('https://x.com/a?x=1&amp;y=2').includes('&amp;'));
+console.error('DECODE / SAFE URL TEST PASSED');
+
+// 3.4 mime
+assert.equal(mimeForImage('https://x.com/a.PNG?w=1'), 'image/png');
+assert.equal(mimeForImage('https://x.com/a.webp'), 'image/webp');
+assert.equal(mimeForImage('https://x.com/a.jpg?format=png'), 'image/jpeg'); // path wins
+assert.equal(mimeForImage('https://x.com/noext'), 'image/jpeg');
+console.error('MIME TEST PASSED');
+
+// 3.5 502 no leak
+globalThis.fetch = async () => { throw new Error('secret blogger token xyz'); };
+const bad = await worker.fetch(new Request('https://pins.shivam-das.online/feed.xml'), env);
+assert.equal(bad.status, 502);
+const badBody = await bad.text();
+assert.equal(badBody, 'Feed temporarily unavailable');
+assert.ok(!badBody.includes('secret'));
+console.error('502 SAFE TEST PASSED');
+
+// enclosure in RSS uses decoded then xml-escaped once
+const blog = 'https://1.bp.blogspot.com/s1600/a.jpg?x=1&amp;y=2';
+globalThis.fetch = async () => new Response(JSON.stringify({
+  feed: { entry: [{
+    title: { $t: 'T' },
+    content: { $t: `<img src="${blog}">` },
+    published: { $t: '2026-12-30T12:00:00Z' },
+    link: [{ rel: 'alternate', href: 'https://www.shivam-das.online/p' }],
+  }] },
+}));
+const feed = await (await worker.fetch(new Request('https://pins.shivam-das.online/feed.xml'), env)).text();
+assert.ok(feed.includes('x=1&amp;y=2'), 'xml should escape & once');
+assert.ok(!feed.includes('&amp;amp;'), 'no double entity');
+assert.ok(feed.includes('type="image/jpeg"'));
+console.error('ENCLOSURE ENTITY TEST PASSED');
+console.error('SECTION 3 ALL PASSED');
