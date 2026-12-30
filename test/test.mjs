@@ -42,3 +42,14 @@ console.error('NEW FIRST TEST PASSED');
 const pics = items([{ ...entry, content: { $t: '<img alt="Red sports car on a road" src="https://x.com/1.jpg"><img alt="IMG_2041.jpg" src="https://x.com/2.jpg"><img src="https://x.com/3.jpg">' } }], 5);
 assert.deepEqual(pics.map(x => x.title), ['Red sports car on a road', 'A & B', 'A & B']);
 console.error('PIN TITLE TEST PASSED');
+
+import { dedupePins } from '../src/worker.js';
+const d = dedupePins([
+  { img: 'https://x.com/a.jpg', title: 'A' },
+  { img: 'https://x.com/a.jpg', title: 'B' },
+  { img: 'https://x.com/b.jpg', title: 'C' },
+]);
+assert.equal(d.length, 2);
+assert.equal(d[0].title, 'A');
+assert.equal(d[1].title, 'C');
+console.error('DEDUPE TEST PASSED');

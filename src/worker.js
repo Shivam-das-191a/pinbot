@@ -28,6 +28,19 @@ function altTexts(html) {
 const goodAlt = a => !!a && a.length >= 15 && a.trim().split(/\s+/).length >= 3
   && !/\.(jpe?g|png|webp)$/i.test(a);
 
+// same photo across posts = one pin (keep first = newer batch first)
+const normImg = u => String(u || '').split('#')[0].replace(/\/s\d+\//, '/s1600/').replace(/=s\d+$/, '=s1600');
+export function dedupePins(list) {
+  const seen = new Set();
+  return list.filter(x => {
+    const k = normImg(x.img);
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+
 export function images(html, max) {
   const out = new Set();
   for (const [tag] of html.matchAll(/<img\b[^>]*>/gi)) {
@@ -100,10 +113,10 @@ export default {
       // Pinterest publishes the oldest date first, so old posts get the
       // current time: new posts (earlier time) are then pinned before them
       const now = new Date().toUTCString();
-      const list = [
+      const list = dedupePins([
         ...items(fresh, maxImages),
         ...items(old, maxImages).map(x => ({ ...x, date: now })),
-      ];
+      ]);
 
       const body = list.map(x => `<item>
 <title>${xml(x.title)}</title>
