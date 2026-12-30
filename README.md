@@ -11,6 +11,12 @@
    /feed.xml আর লেবেল ফিড একসাথে দেবেন না, পিন ডাবল হতে পারে।
 
 ## সেটিং (wrangler.toml)
+- POSTS_PER_DAY: দিনে কয়টা **পুরনো পোস্ট** (পিন নয়)
+- MAX_IMAGES_PER_POST: প্রতি পোস্টে সর্বোচ্চ ছবি
+- MAX_PINS_PER_FEED: RSS-এ সর্বোচ্চ পিন (ডিফল্ট ২০০, Pinterest লিমিট)
+- FRESH_MAX_POSTS: START_DATE-এর পরের নতুন পোস্ট কতটা
+- পুরনো ব্যাচ শুধু **আজকের** window (কালকের সাথে overlap নেই)
+
 - POSTS_PER_DAY: দিনে কয়টা পুরনো পোস্ট
 - MAX_IMAGES_PER_POST: প্রতি পোস্টে সর্বোচ্চ ছবি
 - Pinterest দিনে সর্বোচ্চ ২০০ পিন নেয়

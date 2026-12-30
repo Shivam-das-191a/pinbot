@@ -40,6 +40,22 @@ export function dedupePins(list) {
   });
 }
 
+/** Cap pin list for Pinterest (~200/day). Keeps order (fresh first). */
+export function capPins(list, max) {
+  const n = Number(max);
+  if (!Number.isFinite(n) || n < 1) return list;
+  return list.length <= n ? list : list.slice(0, n);
+}
+
+/** Today's old-archive window only (no yesterday overlap). day is 0-based from START_DATE. */
+export function oldBatchQuery(day, perDay) {
+  const d = Math.max(0, Number(day) || 0);
+  const p = Math.max(1, Number(perDay) || 1);
+  return {
+    'start-index': String(d * p + 1),
+    'max-results': String(p),
+  };
+}
 
 export function images(html, max) {
   const out = new Set();
@@ -71,7 +87,6 @@ export function items(entries, maxImages) {
     const tags = (p.category || []).map(c => c.term).slice(0, 5).join(', ');
     const desc = cut([cut(plain(html), 350), tags && 'Topics: ' + tags].filter(Boolean).join(' '), 500);
     const alts = altTexts(html);
-    // same article URL for every image pin (no ?pin= spam query)
     return images(html, maxImages).map((img) => ({
       title: goodAlt(alts.get(img)) ? cut(alts.get(img), 100) : title,
       img,
@@ -96,27 +111,36 @@ export default {
     if (!match) return new Response('Use /feed.xml or /feed/LABEL.xml', { status: 404 });
     try {
       const label = match[1] ? decodeURIComponent(match[1]) : (env.ONLY_LABEL || '');
-      const perDay = Number(env.POSTS_PER_DAY || 3);
-      const maxImages = Number(env.MAX_IMAGES_PER_POST || 50);
+      // POSTS_PER_DAY = how many OLD posts to rotate in per calendar day (not pin count)
+      const perDay = Math.max(1, Number(env.POSTS_PER_DAY || 3));
+      const maxImages = Math.max(1, Number(env.MAX_IMAGES_PER_POST || 50));
+      // hard cap on RSS items (pins). Pinterest ~200/day
+      const pinCap = Math.max(1, Number(env.MAX_PINS_PER_FEED || 200));
+      // new posts since START_DATE (configurable; was hard-coded 25)
+      const freshMax = Math.max(1, Number(env.FRESH_MAX_POSTS || 25));
       const start = env.START_DATE + 'T00:00:00Z';
       const day = Math.max(0, Math.floor((Date.now() - Date.parse(start)) / 86400000));
 
-      // new posts (after START_DATE)
-      const fresh = await posts(env, label, { 'published-min': start, 'max-results': '25' });
-      // old posts: today's batch and yesterday's batch
+      const fresh = await posts(env, label, {
+        'published-min': start,
+        'max-results': String(freshMax),
+      });
+      // only TODAY's old batch — no yesterday overlap (was perDay * 2)
       const old = await posts(env, label, {
         'published-max': start,
-        'start-index': String(Math.max(0, day - 1) * perDay + 1),
-        'max-results': String(day ? perDay * 2 : perDay),
+        ...oldBatchQuery(day, perDay),
       });
 
-      // Pinterest publishes the oldest date first, so old posts get the
-      // current time: new posts (earlier time) are then pinned before them
+      // Pinterest publishes oldest pubDate first; stamp old batch with "now"
+      // so real-dated fresh items pin before archive items
       const now = new Date().toUTCString();
-      const list = dedupePins([
-        ...items(fresh, maxImages),
-        ...items(old, maxImages).map(x => ({ ...x, date: now })),
-      ]);
+      const list = capPins(
+        dedupePins([
+          ...items(fresh, maxImages),
+          ...items(old, maxImages).map(x => ({ ...x, date: now })),
+        ]),
+        pinCap,
+      );
 
       const body = list.map(x => `<item>
 <title>${xml(x.title)}</title>
@@ -137,6 +161,8 @@ ${body}
 </channel></rss>`, { headers: {
         'content-type': 'application/rss+xml; charset=utf-8',
         'cache-control': 'public, max-age=300',
+        'x-pin-count': String(list.length),
+        'x-pin-cap': String(pinCap),
       } });
     } catch (e) {
       return new Response(e.message, { status: 502 });
