@@ -8,6 +8,6 @@ SITE = "https://www.shivam-das.online"
 # যেদিন চালু করবেন, সেই তারিখ দিন
 START_DATE = "2026-12-30"
 POSTS_PER_DAY = "3"
-MAX_IMAGES_PER_POST = "1"
+MAX_IMAGES_PER_POST = "50"
 # শুধু এক লেবেল চাইলে নাম দিন
 ONLY_LABEL = ""

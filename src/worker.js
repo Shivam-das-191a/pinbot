@@ -58,11 +58,12 @@ export function items(entries, maxImages) {
     const tags = (p.category || []).map(c => c.term).slice(0, 5).join(', ');
     const desc = cut([cut(plain(html), 350), tags && 'Topics: ' + tags].filter(Boolean).join(' '), 500);
     const alts = altTexts(html);
-    return images(html, maxImages).map((img, i) => ({
+    // same article URL for every image pin (no ?pin= spam query)
+    return images(html, maxImages).map((img) => ({
       title: goodAlt(alts.get(img)) ? cut(alts.get(img), 100) : title,
       img,
       desc: alts.get(img) ? cut(alts.get(img) + '. ' + desc, 500) : desc,
-      link: i ? link + '?pin=' + (i + 1) : link,
+      link,
       date: new Date(p.published.$t).toUTCString(),
     }));
   });

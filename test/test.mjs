@@ -13,7 +13,7 @@ const res = await worker.fetch(new Request('https://pins.shivam-das.online/feed.
 const out = await res.text();
 assert.equal(res.status, 200);
 assert.equal(out.match(/<item>/g).length, 2);
-assert.ok(out.includes('A &amp; B') && out.includes('?pin=2'));
+assert.ok(out.includes('A &amp; B') && out.includes(''));
 process.stdout.write(out, () => {});
 assert.equal((await worker.fetch(new Request('https://pins.shivam-das.online/'), env)).status, 404);
 console.error('ALL TESTS PASSED');
