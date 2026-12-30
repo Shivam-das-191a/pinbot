@@ -415,6 +415,148 @@ async function handleImageProxy(request) {
   }
 }
 
+
+/** Fetch Blogger total post count (best effort). */
+async function bloggerTotalPosts(env, timeoutMs = 8000) {
+  const site = String(env.SITE || '').replace(/\/$/, '');
+  if (!site) return null;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    const r = await fetch(site + '/feeds/posts/summary?max-results=0&alt=json', {
+      signal: ctrl.signal,
+      headers: { accept: 'application/json' },
+    });
+    clearTimeout(t);
+    if (!r.ok) return null;
+    const d = await r.json();
+    const raw = d?.feed?.['openSearch$totalResults']?.['$t'] ?? d?.feed?.['openSearch$totalResults'];
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Snapshot of auto-publish progress (no storage — pure config + clock + live feed). */
+async function buildTracker(env, request) {
+  const startDate = String(env.START_DATE || '').trim() || '2026-12-30';
+  const perDay = Math.max(1, Number(env.POSTS_PER_DAY || 3));
+  const maxImages = Math.max(1, Number(env.MAX_IMAGES_PER_POST || 50));
+  const pinCap = Math.max(1, Number(env.MAX_PINS_PER_FEED || 200));
+  const freshMax = Math.max(1, Number(env.FRESH_MAX_POSTS || 25));
+  const day = dayIndex(startDate);
+  const oldBatch = oldBatchQuery(day, perDay);
+  const oldStart = Number(oldBatch['start-index']);
+  const oldCount = Number(oldBatch['max-results']);
+  const proxyOn = String(env.PROXY_IMAGES ?? '1') !== '0';
+  const allowExt = String(env.ALLOW_EXTERNAL_IMAGES ?? '1') !== '0';
+
+  let feedCount = null;
+  let feedUniquePosts = null;
+  let feedOk = false;
+  try {
+    const origin = workerOrigin(request, env);
+    const fr = await fetch(origin + '/feed.xml', { headers: { 'cache-control': 'no-cache' } });
+    feedOk = fr.ok;
+    if (fr.ok) {
+      const xmlText = await fr.text();
+      const itemBlocks = xmlText.match(/<item>[\s\S]*?<\/item>/g) || [];
+      feedCount = itemBlocks.length;
+      const links = new Set();
+      for (const b of itemBlocks) {
+        const m = b.match(/<link>([^<]+)<\/link>/);
+        if (m) links.add(m[1].trim());
+      }
+      feedUniquePosts = links.size;
+    }
+  } catch {
+    feedOk = false;
+  }
+
+  const totalPosts = await bloggerTotalPosts(env);
+  // Archive posts "touched" by old-batch windows through today (approximate, sequential)
+  const archiveTouched = Math.min(totalPosts ?? 1e15, oldStart + oldCount - 1);
+  const archiveRemaining = totalPosts != null ? Math.max(0, totalPosts - archiveTouched) : null;
+  const daysLeft = totalPosts != null ? Math.ceil(Math.max(0, totalPosts - (day + 1) * perDay) / perDay) : null;
+
+  return {
+    ok: true,
+    service: 'pinbot',
+    at: new Date().toISOString(),
+    site: env.SITE || '',
+    feed: {
+      url: 'https://pins.shivam-das.online/feed.xml',
+      ok: feedOk,
+      items: feedCount,
+      uniquePosts: feedUniquePosts,
+      cap: pinCap,
+    },
+    schedule: {
+      startDate,
+      dayIndex: day,
+      postsPerDay: perDay,
+      maxImagesPerPost: maxImages,
+      freshMaxPosts: freshMax,
+      oldBatchStartIndex: oldStart,
+      oldBatchSize: oldCount,
+    },
+    archive: {
+      bloggerTotalPosts: totalPosts,
+      touchedThroughIndex: totalPosts != null ? archiveTouched : null,
+      remainingPostsApprox: archiveRemaining,
+      daysToFinishApprox: daysLeft,
+    },
+    flags: {
+      proxyImages: proxyOn,
+      allowExternalImages: allowExt,
+    },
+    note: 'Pinterest published count is not in this API — check Pinterest profile/analytics. Feed items = ready for auto-publish.',
+  };
+}
+
+function trackerHtml(data) {
+  const a = data.archive || {};
+  const f = data.feed || {};
+  const s = data.schedule || {};
+  const pct = a.bloggerTotalPosts && a.touchedThroughIndex != null
+    ? Math.min(100, Math.round((a.touchedThroughIndex / a.bloggerTotalPosts) * 1000) / 10)
+    : null;
+  const row = (k, v) => `<tr><td style="padding:8px 12px;color:#555">${k}</td><td style="padding:8px 12px;font-weight:600">${v ?? '—'}</td></tr>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pinbot tracker</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:720px;margin:32px auto;padding:0 16px;background:#fafafa;color:#111}
+h1{font-size:1.35rem;margin:0 0 8px}
+.sub{color:#666;margin-bottom:20px;font-size:.95rem}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+tr:nth-child(even){background:#f6f7f9}
+.bar{height:10px;background:#e8e8e8;border-radius:99px;margin:16px 0 8px;overflow:hidden}
+.bar>i{display:block;height:100%;background:#e60023}
+a{color:#e60023}
+</style></head><body>
+<h1>Pinbot auto tracker</h1>
+<p class="sub">${data.site || ''} · ${data.at || ''}</p>
+${pct != null ? `<div class="bar"><i style="width:${pct}%"></i></div><p class="sub">Archive window ~${pct}% (by post index)</p>` : ''}
+<table>
+${row('Feed items (ready now)', f.items != null ? f.items + ' / cap ' + f.cap : null)}
+${row('Unique posts in feed', f.uniquePosts)}
+${row('Feed OK', f.ok ? 'yes' : 'no')}
+${row('Blogger total posts', a.bloggerTotalPosts)}
+${row('Old-batch day index', s.dayIndex)}
+${row('Posts per day (archive)', s.postsPerDay)}
+${row('Today old-batch start index', s.oldBatchStartIndex)}
+${row('Archive remaining (approx posts)', a.remainingPostsApprox)}
+${row('Days to finish archive (approx)', a.daysToFinishApprox)}
+${row('Image proxy', data.flags?.proxyImages ? 'on' : 'off')}
+${row('External images', data.flags?.allowExternalImages ? 'allowed' : 'blocked')}
+</table>
+<p class="sub" style="margin-top:20px">JSON: <a href="/tracker.json">/tracker.json</a> · Feed: <a href="/feed.xml">/feed.xml</a><br>
+${data.note || ''}</p>
+</body></html>`;
+}
+
+
 export default {
 
   async fetch(request, env) {
@@ -428,9 +570,21 @@ export default {
     if (pathName === '/img') {
       return handleImageProxy(request);
     }
+    // Auto tracker (CSV + RSS progress)
+    if (pathName === '/tracker.json' || pathName === '/tracker') {
+      const data = await buildTracker(env, request);
+      if (pathName === '/tracker.json') {
+        return new Response(JSON.stringify(data, null, 2), {
+          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        });
+      }
+      return new Response(trackerHtml(data), {
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
     const match = pathName.match(/^\/feed(?:\/([^/]+))?\.xml$/);
     if (!match) {
-      return new Response('Use /feed.xml or /feed/LABEL.xml (label must match Blogger exactly, including spaces and capital letters)', {
+      return new Response('Use /feed.xml or /feed/LABEL.xml — tracker: /tracker', {
         status: 404,
         headers: { 'content-type': 'text/plain; charset=utf-8' },
       });
