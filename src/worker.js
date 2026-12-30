@@ -327,13 +327,102 @@ export async function posts(env, label, query, { timeoutMs = 12000 } = {}) {
   }
 }
 
+
+/** Public origin for this worker (custom domain preferred). */
+function workerOrigin(request, env) {
+  try {
+    if (env.PUBLIC_ORIGIN) return String(env.PUBLIC_ORIGIN).replace(/\/$/, '');
+  } catch { /* ignore */ }
+  try {
+    const u = new URL(request.url);
+    return u.origin;
+  } catch {
+    return 'https://pins.shivam-das.online';
+  }
+}
+
+/** Wrap remote image so Pinterest always fetches from our domain (hotlink/CORS-safe). */
+export function proxiedImgUrl(origin, imgUrl) {
+  const raw = safeImgUrl(imgUrl);
+  if (!raw || !/^https:\/\//i.test(raw)) return raw;
+  // already our proxy
+  if (/\/img\?u=/i.test(raw)) return raw;
+  return origin.replace(/\/$/, '') + '/img?u=' + encodeURIComponent(raw);
+}
+
+/** Block SSRF: only public https hosts. */
+function isPublicHttpsUrl(u) {
+  let url;
+  try { url = new URL(u); } catch { return false; }
+  if (url.protocol !== 'https:') return false;
+  const h = url.hostname.toLowerCase();
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return false;
+  // bare IPs: reject private ranges
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    const p = h.split('.').map(Number);
+    if (p[0] === 10 || p[0] === 127 || p[0] === 0) return false;
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return false;
+    if (p[0] === 192 && p[1] === 168) return false;
+    if (p[0] === 169 && p[1] === 254) return false;
+  }
+  if (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80')) return false;
+  return true;
+}
+
+async function handleImageProxy(request) {
+  const u = new URL(request.url);
+  const target = u.searchParams.get('u') || '';
+  if (!target || !isPublicHttpsUrl(target)) {
+    return new Response('Bad image URL', { status: 400 });
+  }
+  // Prevent proxy loops
+  try {
+    const th = new URL(target).hostname.toLowerCase();
+    if (th === u.hostname.toLowerCase()) return new Response('Loop', { status: 400 });
+  } catch {
+    return new Response('Bad image URL', { status: 400 });
+  }
+  try {
+    const upstream = await fetch(target, {
+      headers: {
+        'user-agent': 'Mozilla/5.0 (compatible; PinBot/1.0; +https://pins.shivam-das.online/)',
+        'accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      },
+      redirect: 'follow',
+      cf: { cacheTtl: 86400, cacheEverything: true },
+    });
+    if (!upstream.ok) {
+      return new Response('Upstream ' + upstream.status, { status: 502 });
+    }
+    const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+    if (!ct.startsWith('image/')) {
+      return new Response('Not an image', { status: 415 });
+    }
+    // stream body with cache headers
+    const headers = new Headers();
+    headers.set('content-type', ct.split(';')[0]);
+    headers.set('cache-control', 'public, max-age=86400');
+    headers.set('access-control-allow-origin', '*');
+    const len = upstream.headers.get('content-length');
+    if (len) headers.set('content-length', len);
+    return new Response(upstream.body, { status: 200, headers });
+  } catch (e) {
+    return new Response('Fetch failed', { status: 502 });
+  }
+}
+
 export default {
+
   async fetch(request, env) {
     const pathName = new URL(request.url).pathname;
     if (pathName === '/healthz' || pathName === '/health') {
       return new Response(JSON.stringify({ ok: true, service: 'pinbot', time: Math.floor(Date.now() / 1000) }), {
         headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
       });
+    }
+    // Image proxy: Pinterest must fetch from our domain (external CDNs block/hotlink-fail)
+    if (pathName === '/img') {
+      return handleImageProxy(request);
     }
     const match = pathName.match(/^\/feed(?:\/([^/]+))?\.xml$/);
     if (!match) {
@@ -387,15 +476,22 @@ export default {
       const list = capPins(dedupePins([...freshItems, ...oldItems]), pinCap);
       const cacheSec = Math.max(60, Number(env.CACHE_MAX_AGE || 300));
 
-      const body = list.map(x => `<item>
+      const origin = workerOrigin(request, env);
+      // PROXY_IMAGES default ON — enclosure points at /img?u= so Pinterest can download
+      const useProxy = String(env.PROXY_IMAGES ?? '1') !== '0';
+      const body = list.map(x => {
+        const rawImg = safeImgUrl(x.img);
+        const pinImg = useProxy ? proxiedImgUrl(origin, rawImg) : rawImg;
+        return `<item>
 <title>${xml(x.title)}</title>
 <link>${xml(x.link)}</link>
 <guid isPermaLink="false">${xml(normImg(x.img))}</guid>
 <pubDate>${x.date}</pubDate>
 <description>${xml(x.desc)}</description>
-<enclosure url="${xml(safeImgUrl(x.img))}" type="${mimeForImage(safeImgUrl(x.img))}" length="0"/>
-<media:content url="${xml(safeImgUrl(x.img))}" medium="image"/>
-</item>`).join('\n');
+<enclosure url="${xml(pinImg)}" type="${mimeForImage(rawImg)}" length="0"/>
+<media:content url="${xml(pinImg)}" medium="image"/>
+</item>`;
+      }).join('\n');
 
       const emptyLabel = label && list.length === 0;
       const desc = emptyLabel
@@ -414,6 +510,7 @@ ${body}
         'x-pin-cap': String(pinCap),
         'x-pin-fresh-ok': freshRes.ok ? '1' : '0',
         'x-pin-old-ok': oldRes.ok ? '1' : '0',
+        'x-pin-proxy': useProxy ? '1' : '0',
         ...(label ? { 'x-pin-label': label } : {}),
         ...(emptyLabel ? { 'x-pin-label-empty': '1' } : {}),
       } });

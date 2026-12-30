@@ -23,4 +23,7 @@ IMAGE_HOST_ALLOW = ""
 # Emergency only: set "1" to allow all https images (not recommended)
 ALLOW_EXTERNAL_IMAGES = "1"
 CACHE_MAX_AGE = "300"
+# Rewrite enclosure to /img?u= so Pinterest can fetch (external CDNs often block)
+PROXY_IMAGES = "1"
+PUBLIC_ORIGIN = "https://pins.shivam-das.online"
 BLOGGER_TIMEOUT_MS = "12000"
