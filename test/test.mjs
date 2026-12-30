@@ -173,3 +173,56 @@ assert.equal(pubs.length, 2);
 assert.ok(pubs[0] > pubs[1]);
 console.error('SECTION 4 FEED STAGGER PASSED');
 console.error('SECTION 4 ALL PASSED');
+
+import { normImg } from '../src/worker.js';
+
+// 5.1 same image different size query → one key
+assert.equal(
+  normImg('https://hips.hearstapps.com/x.jpg?crop=1&quality=70'),
+  normImg('https://hips.hearstapps.com/x.jpg?quality=90&crop=1'),
+);
+assert.equal(
+  normImg('https://lh3.googleusercontent.com/abc=w400-h300'),
+  normImg('https://lh3.googleusercontent.com/abc=s1600'),
+);
+assert.equal(
+  normImg('https://1.bp.blogspot.com/-x/s72/photo.jpg'),
+  normImg('https://1.bp.blogspot.com/-x/s1600/photo.jpg'),
+);
+console.error('5.1 NORMIMG TEST PASSED');
+
+// 5.1 dedupe across size variants
+const dd = dedupePins([
+  { img: 'https://cdn.example.com/a.jpg?w=400' },
+  { img: 'https://cdn.example.com/a.jpg?w=1200' },
+  { img: 'https://cdn.example.com/b.jpg' },
+]);
+assert.equal(dd.length, 2);
+console.error('5.1 DEDUPE SIZE TEST PASSED');
+
+// 5.3 guid stable in feed
+env.ALLOW_EXTERNAL_IMAGES = '1';
+globalThis.fetch = async () => new Response(JSON.stringify({
+  feed: { entry: [{
+    title: { $t: 'G' },
+    content: { $t: '<img src="https://cdn.example.com/photo.jpg?quality=70&amp;w=800">' },
+    published: { $t: '2026-12-30T12:00:00Z' },
+    link: [{ rel: 'alternate', href: 'https://www.shivam-das.online/p/g' }],
+  }] },
+}));
+const gxml = await (await worker.fetch(new Request('https://pins.shivam-das.online/feed.xml'), env)).text();
+const guid = gxml.match(/<guid[^>]*>(.*?)<\/guid>/)?.[1];
+assert.ok(guid);
+assert.ok(!guid.includes('quality'), 'guid should not carry size query: ' + guid);
+assert.ok(!guid.includes('&amp;amp;'));
+console.error('5.3 GUID STABLE TEST PASSED');
+
+// 5.2 label path still works separately (cannot block dual subscribe in code)
+const lab = await worker.fetch(new Request('https://pins.shivam-das.online/feed/Tech.xml'), {
+  ...env,
+  ALLOW_EXTERNAL_IMAGES: '1',
+});
+assert.equal(lab.status, 200);
+console.error('5.2 LABEL FEED OK');
+
+console.error('SECTION 5 ALL PASSED');

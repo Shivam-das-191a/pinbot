@@ -95,7 +95,42 @@ function altTexts(html, opts) {
 const goodAlt = a => !!a && a.length >= 15 && a.trim().split(/\s+/).length >= 3
   && !/\.(jpe?g|png|webp)$/i.test(a);
 
-const normImg = u => String(u || '').split('#')[0].replace(/\/s\d+\//, '/s1600/').replace(/=s\d+$/, '=s1600');
+/**
+ * Stable image identity for dedupe + guid (strip size/cache query, normalize Blogger thumbs).
+ * Same photo on different CDN size params → one pin.
+ */
+export function normImg(u) {
+  const raw = safeImgUrl(u);
+  try {
+    const url = new URL(raw);
+    url.hash = '';
+    url.protocol = 'https:';
+    url.hostname = url.hostname.toLowerCase();
+    let path = url.pathname
+      .replace(/\/s\d+\//g, '/s1600/')
+      .replace(/\/w\d+-h\d+(-[a-z0-9-]+)?\//g, '/s1600/');
+    // drop size / quality / cache-busting query keys
+    const drop = /^(w|h|width|height|quality|strip|resize|fit|crop|format|auto|q|s|zoom|sharp|iw|ih|c|p)$/i;
+    for (const k of [...url.searchParams.keys()]) {
+      if (drop.test(k)) url.searchParams.delete(k);
+    }
+    if (/googleusercontent\.com|ggpht\.com|bp\.blogspot\.com|blogspot\.com/.test(url.hostname)) {
+      path = path.replace(/=s\d+$/i, '').replace(/=w\d+-h\d+.*$/i, '');
+      url.search = '';
+      url.pathname = path;
+      const base = url.origin + url.pathname.replace(/=s\d+$/i, '');
+      return base.includes('=') ? base.replace(/=s\d+$/i, '=s1600') : (base.endsWith('/') ? base + 's1600' : base);
+    }
+    url.pathname = path;
+    // stable query order
+    const keys = [...url.searchParams.keys()].sort();
+    const q = keys.map(k => `${encodeURIComponent(k)}=${encodeURIComponent(url.searchParams.get(k))}`).join('&');
+    return url.origin + url.pathname + (q ? '?' + q : '');
+  } catch {
+    return raw.split('#')[0].replace(/\/s\d+\//, '/s1600/').replace(/=s\d+$/, '=s1600');
+  }
+}
+
 export function dedupePins(list) {
   const seen = new Set();
   return list.filter(x => {
@@ -268,7 +303,7 @@ export default {
       const body = list.map(x => `<item>
 <title>${xml(x.title)}</title>
 <link>${xml(x.link)}</link>
-<guid isPermaLink="false">${xml(safeImgUrl(x.img))}</guid>
+<guid isPermaLink="false">${xml(normImg(x.img))}</guid>
 <pubDate>${x.date}</pubDate>
 <description>${xml(x.desc)}</description>
 <enclosure url="${xml(safeImgUrl(x.img))}" type="${mimeForImage(safeImgUrl(x.img))}" length="0"/>
