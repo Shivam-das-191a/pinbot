@@ -251,8 +251,26 @@ export function items(entries, maxImages, opts = {}) {
   });
 }
 
+
+/** Blogger label from URL path or ONLY_LABEL: trim, + → space, collapse spaces. */
+export function normalizeLabel(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  try { s = decodeURIComponent(s.replace(/\+/g, ' ')); } catch { s = s.replace(/\+/g, ' '); }
+  s = s.replace(/\s+/g, ' ').trim();
+  // path safety: no slashes or control chars
+  if (/[\u0000-\u001F\/]/.test(s)) return '';
+  return s;
+}
+
+/** Blogger category path segment (spaces → %20 via encodeURIComponent). */
+export function bloggerLabelPath(label) {
+  const s = normalizeLabel(label);
+  return s ? '/-/' + encodeURIComponent(s) : '';
+}
+
 async function posts(env, label, query) {
-  const path = '/feeds/posts/default' + (label ? '/-/' + encodeURIComponent(label) : '');
+  const path = '/feeds/posts/default' + bloggerLabelPath(label);
   const url = env.SITE + path + '?' + new URLSearchParams({ alt: 'json', orderby: 'published', ...query });
   const res = await fetch(url);
   if (!res.ok) throw new Error('Blogger feed error ' + res.status);
@@ -262,9 +280,23 @@ async function posts(env, label, query) {
 export default {
   async fetch(request, env) {
     const match = new URL(request.url).pathname.match(/^\/feed(?:\/([^/]+))?\.xml$/);
-    if (!match) return new Response('Use /feed.xml or /feed/LABEL.xml', { status: 404 });
+    if (!match) {
+      return new Response('Use /feed.xml or /feed/LABEL.xml (label must match Blogger exactly, including spaces and capital letters)', {
+        status: 404,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+      });
+    }
     try {
-      const label = match[1] ? decodeURIComponent(match[1]) : (env.ONLY_LABEL || '');
+      const pathLabel = match[1] ? normalizeLabel(match[1]) : '';
+      const only = normalizeLabel(env.ONLY_LABEL || '');
+      // 6.2: path and ONLY_LABEL disagree → clear error (do not silently prefer one)
+      if (pathLabel && only && pathLabel !== only) {
+        return new Response(
+          `Label conflict: URL has "${pathLabel}" but ONLY_LABEL is "${only}". Remove ONLY_LABEL or use /feed/${encodeURIComponent(only)}.xml`,
+          { status: 400, headers: { 'content-type': 'text/plain; charset=utf-8' } },
+        );
+      }
+      const label = pathLabel || only;
       const perDay = Math.max(1, Number(env.POSTS_PER_DAY || 3));
       const maxImages = Math.max(1, Number(env.MAX_IMAGES_PER_POST || 50));
       const pinCap = Math.max(1, Number(env.MAX_PINS_PER_FEED || 200));
@@ -310,17 +342,23 @@ export default {
 <media:content url="${xml(safeImgUrl(x.img))}" medium="image"/>
 </item>`).join('\n');
 
+      const emptyLabel = label && list.length === 0;
+      const desc = emptyLabel
+        ? `No posts (or no pin-able images) for Blogger label "${label}". Labels are case-sensitive.`
+        : 'Latest posts and images';
       return new Response(`<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>
 <title>${xml(label || 'Shivam Das News')}</title>
 <link>${xml(env.SITE)}</link>
-<description>Latest posts and images</description>
+<description>${xml(desc)}</description>
 ${body}
 </channel></rss>`, { headers: {
         'content-type': 'application/rss+xml; charset=utf-8',
         'cache-control': 'public, max-age=300',
         'x-pin-count': String(list.length),
         'x-pin-cap': String(pinCap),
+        ...(label ? { 'x-pin-label': label } : {}),
+        ...(emptyLabel ? { 'x-pin-label-empty': '1' } : {}),
       } });
     } catch (e) {
       return new Response('Feed temporarily unavailable', { status: 502, headers: { 'content-type': 'text/plain; charset=utf-8' } });

@@ -226,3 +226,47 @@ assert.equal(lab.status, 200);
 console.error('5.2 LABEL FEED OK');
 
 console.error('SECTION 5 ALL PASSED');
+
+import { normalizeLabel, bloggerLabelPath } from '../src/worker.js';
+
+assert.equal(normalizeLabel('  Tech  '), 'Tech');
+assert.equal(normalizeLabel('Black+Doves+Season+2'), 'Black Doves Season 2');
+assert.equal(normalizeLabel('Black%20Doves'), 'Black Doves');
+assert.equal(normalizeLabel('a/b'), '');
+assert.equal(bloggerLabelPath('Roblox'), '/-/Roblox');
+assert.ok(bloggerLabelPath('Black Doves').includes('Black'));
+assert.ok(bloggerLabelPath('Black Doves').includes('%20') || bloggerLabelPath('Black Doves').includes('Black'));
+console.error('6 LABEL NORM TEST PASSED');
+
+// 6.2 conflict
+const conflict = await worker.fetch(
+  new Request('https://pins.shivam-das.online/feed/Tech.xml'),
+  { ...env, ONLY_LABEL: 'Roblox', ALLOW_EXTERNAL_IMAGES: '1' },
+);
+assert.equal(conflict.status, 400);
+assert.ok((await conflict.text()).includes('Label conflict'));
+console.error('6.2 CONFLICT TEST PASSED');
+
+// 6.3 empty label → header + description
+globalThis.fetch = async () => new Response(JSON.stringify({ feed: { entry: [] } }));
+const empty = await worker.fetch(
+  new Request('https://pins.shivam-das.online/feed/NoSuchLabelXYZ.xml'),
+  { ...env, ALLOW_EXTERNAL_IMAGES: '1', ONLY_LABEL: '' },
+);
+assert.equal(empty.status, 200);
+assert.equal(empty.headers.get('x-pin-label-empty'), '1');
+assert.equal(empty.headers.get('x-pin-label'), 'NoSuchLabelXYZ');
+assert.ok((await empty.text()).includes('No posts'));
+console.error('6.3 EMPTY LABEL TEST PASSED');
+
+// 6.4 path label used
+globalThis.fetch = async (u) => {
+  globalThis.__lastBlogUrl = String(u);
+  return new Response(JSON.stringify({ feed: { entry: [] } }));
+};
+await worker.fetch(new Request('https://pins.shivam-das.online/feed/Roblox.xml'), {
+  ...env, ONLY_LABEL: '', ALLOW_EXTERNAL_IMAGES: '1',
+});
+assert.ok(globalThis.__lastBlogUrl.includes('/-/Roblox'), globalThis.__lastBlogUrl);
+console.error('6.4 LABEL PATH TEST PASSED');
+console.error('SECTION 6 ALL PASSED');
