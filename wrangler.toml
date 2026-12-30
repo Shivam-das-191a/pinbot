@@ -21,4 +21,4 @@ ONLY_LABEL = ""
 # Extra image hosts (comma-separated). Default: only Blogger/Google/SITE.
 IMAGE_HOST_ALLOW = ""
 # Emergency only: set "1" to allow all https images (not recommended)
-ALLOW_EXTERNAL_IMAGES = "0"
+ALLOW_EXTERNAL_IMAGES = "1"

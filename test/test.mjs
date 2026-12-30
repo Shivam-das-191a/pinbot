@@ -11,6 +11,7 @@ const env = {
   MAX_PINS_PER_FEED: '200',
   FRESH_MAX_POSTS: '25',
   ONLY_LABEL: '',
+  ALLOW_EXTERNAL_IMAGES: '0',
 };
 
 const bloggerImg = 'https://1.bp.blogspot.com/-abc/s1600/photo.jpg';
@@ -135,3 +136,40 @@ assert.ok(!feed.includes('&amp;amp;'), 'no double entity');
 assert.ok(feed.includes('type="image/jpeg"'));
 console.error('ENCLOSURE ENTITY TEST PASSED');
 console.error('SECTION 3 ALL PASSED');
+
+import { staggerPubDates, dayIndex } from '../src/worker.js';
+
+// 4.x dayIndex
+assert.equal(dayIndex('2026-12-30', Date.parse('2026-12-30T12:00:00Z')), 0);
+assert.equal(dayIndex('2026-12-30', Date.parse('2026-12-31T01:00:00Z')), 1);
+assert.equal(dayIndex('not-a-date'), 0);
+console.error('DAY INDEX TEST PASSED');
+
+// 4.x stagger unique decreasing dates
+const st = staggerPubDates([{ img: 'a' }, { img: 'b' }, { img: 'c' }], Date.parse('2026-12-30T12:00:00Z'), 1000);
+assert.equal(st.length, 3);
+const times = st.map(x => Date.parse(x.date));
+assert.ok(times[0] > times[1] && times[1] > times[2]);
+assert.equal(times[0] - times[1], 1000);
+console.error('STAGGER TEST PASSED');
+
+// feed has staggered pubDates when external allowed
+env.ALLOW_EXTERNAL_IMAGES = '1';
+const multi = {
+  title: { $t: 'M' },
+  content: { $t: '<img src="https://cdn.example.com/1.jpg"><img src="https://cdn.example.com/2.jpg">' },
+  published: { $t: '2025-01-01T00:00:00Z' },
+  link: [{ rel: 'alternate', href: 'https://www.shivam-das.online/p/m' }],
+};
+globalThis.fetch = async (u) => {
+  const isOld = String(u).includes('published-max');
+  return new Response(JSON.stringify({
+    feed: { entry: isOld ? [multi] : [] },
+  }));
+};
+const xml4 = await (await worker.fetch(new Request('https://pins.shivam-das.online/feed.xml'), env)).text();
+const pubs = [...xml4.matchAll(/<pubDate>(.*?)<\/pubDate>/g)].map(m => Date.parse(m[1]));
+assert.equal(pubs.length, 2);
+assert.ok(pubs[0] > pubs[1]);
+console.error('SECTION 4 FEED STAGGER PASSED');
+console.error('SECTION 4 ALL PASSED');

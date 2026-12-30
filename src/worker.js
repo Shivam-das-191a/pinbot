@@ -112,6 +112,22 @@ export function capPins(list, max) {
   return list.length <= n ? list : list.slice(0, n);
 }
 
+
+/** Stagger pubDates so Pinterest order is stable (newest-ish first within batch). ms step default 1000. */
+export function staggerPubDates(list, baseMs = Date.now(), stepMs = 1000) {
+  return list.map((x, i) => ({
+    ...x,
+    date: new Date(baseMs - i * stepMs).toUTCString(),
+  }));
+}
+
+/** Parse START_DATE YYYY-MM-DD → day index (0 = start day). Invalid → 0. */
+export function dayIndex(startDate, nowMs = Date.now()) {
+  const t = Date.parse(String(startDate || '') + 'T00:00:00Z');
+  if (!Number.isFinite(t)) return 0;
+  return Math.max(0, Math.floor((nowMs - t) / 86400000));
+}
+
 export function oldBatchQuery(day, perDay) {
   const d = Math.max(0, Number(day) || 0);
   const p = Math.max(1, Number(perDay) || 1);
@@ -218,12 +234,15 @@ export default {
       const maxImages = Math.max(1, Number(env.MAX_IMAGES_PER_POST || 50));
       const pinCap = Math.max(1, Number(env.MAX_PINS_PER_FEED || 200));
       const freshMax = Math.max(1, Number(env.FRESH_MAX_POSTS || 25));
-      const start = env.START_DATE + 'T00:00:00Z';
-      const day = Math.max(0, Math.floor((Date.now() - Date.parse(start)) / 86400000));
+      const startDate = String(env.START_DATE || '').trim() || '2026-12-30';
+      const start = startDate + 'T00:00:00Z';
+      const day = dayIndex(startDate);
+      // default ON for news sites that hotlink; set ALLOW_EXTERNAL_IMAGES=0 to lock to Blogger only
+      const allowExt = String(env.ALLOW_EXTERNAL_IMAGES ?? '1') !== '0';
       const imgOpts = {
         site: env.SITE || '',
         extraAllow: env.IMAGE_HOST_ALLOW || '',
-        allowExternal: String(env.ALLOW_EXTERNAL_IMAGES || '') === '1',
+        allowExternal: allowExt,
       };
 
       const fresh = await posts(env, label, {
@@ -235,14 +254,16 @@ export default {
         ...oldBatchQuery(day, perDay),
       });
 
-      const now = new Date().toUTCString();
-      const list = capPins(
-        dedupePins([
-          ...items(fresh, maxImages, imgOpts),
-          ...items(old, maxImages, imgOpts).map(x => ({ ...x, date: now })),
-        ]),
-        pinCap,
+      // Fresh keep real published dates; archive batch stamped "now" then staggered
+      // so Pinterest (oldest-first) still pins fresh before archive, and archive order is stable
+      const base = Date.now();
+      const freshItems = items(fresh, maxImages, imgOpts);
+      const oldItems = staggerPubDates(
+        items(old, maxImages, imgOpts),
+        base,
+        1000,
       );
+      const list = capPins(dedupePins([...freshItems, ...oldItems]), pinCap);
 
       const body = list.map(x => `<item>
 <title>${xml(x.title)}</title>
