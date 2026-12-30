@@ -136,7 +136,7 @@ export default {
 ${body}
 </channel></rss>`, { headers: {
         'content-type': 'application/rss+xml; charset=utf-8',
-        'cache-control': 'public, max-age=3600',
+        'cache-control': 'public, max-age=300',
       } });
     } catch (e) {
       return new Response(e.message, { status: 502 });
