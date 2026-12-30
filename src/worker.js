@@ -9,26 +9,55 @@ const plain = h => decode(h.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').repl
 
 const cut = (s, n) => s.length <= n ? s : s.slice(0, n - 1).replace(/\s+\S*$/, '') + '…';
 
-// lazy-load images keep the real address in data-src
-const source = tag => (tag.match(/\sdata-src\s*=\s*["']([^"']+)["']/i)
-  || tag.match(/\ssrc\s*=\s*["']([^"']+)["']/i))?.[1];
+/** Hostnames we may pin (own Blogger / Google-hosted). Extra hosts via IMAGE_HOST_ALLOW=a.com,b.com */
+export function allowedImageHost(url, site = '', extraAllow = '') {
+  let host;
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return false; }
+  if (!host) return false;
+  const siteHost = (() => {
+    try { return site ? new URL(site).hostname.toLowerCase() : ''; } catch { return ''; }
+  })();
+  if (siteHost && (host === siteHost || host.endsWith('.' + siteHost))) return true;
+  // Blogger / Blogspot / Google user content (uploaded to the post)
+  if (/(^|\.)blogger\.com$|(^|\.)blogspot\.com$|(^|\.)googleusercontent\.com$|(^|\.)ggpht\.com$|(^|\.)google\.com$/.test(host)) {
+    return true;
+  }
+  const extras = String(extraAllow || '').split(/[\s,]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  return extras.some(e => host === e || host.endsWith('.' + e));
+}
+
+// lazy-load: data-src, then src; also largest srcset candidate
+const source = (tag) => {
+  const data = tag.match(/\sdata-src\s*=\s*["']([^"']+)["']/i)?.[1];
+  if (data) return data;
+  const srcset = tag.match(/\ssrcset\s*=\s*["']([^"']+)["']/i)?.[1];
+  if (srcset) {
+    let best = null, bestW = -1;
+    for (const part of srcset.split(',')) {
+      const m = part.trim().match(/^(\S+)(?:\s+(\d+)w)?/i);
+      if (!m) continue;
+      const w = m[2] ? Number(m[2]) : 0;
+      if (w >= bestW) { bestW = w; best = m[1]; }
+    }
+    if (best) return best;
+  }
+  return tag.match(/\ssrc\s*=\s*["']([^"']+)["']/i)?.[1];
+};
 
 // alt text of each image, used in the pin description
-function altTexts(html) {
+function altTexts(html, opts) {
   const map = new Map();
   for (const [tag] of html.matchAll(/<img\b[^>]*>/gi)) {
     const alt = tag.match(/\salt\s*=\s*(["'])(.*?)\1/i)?.[2];
-    const [url] = images(tag, 1);
+    const [url] = images(tag, 1, opts);
     if (url && alt) map.set(url, plain(alt));
   }
   return map;
 }
 
-// use alt text as the pin title only if it reads like real words
 const goodAlt = a => !!a && a.length >= 15 && a.trim().split(/\s+/).length >= 3
   && !/\.(jpe?g|png|webp)$/i.test(a);
 
-// same photo across posts = one pin (keep first = newer batch first)
 const normImg = u => String(u || '').split('#')[0].replace(/\/s\d+\//, '/s1600/').replace(/=s\d+$/, '=s1600');
 export function dedupePins(list) {
   const seen = new Set();
@@ -40,14 +69,12 @@ export function dedupePins(list) {
   });
 }
 
-/** Cap pin list for Pinterest (~200/day). Keeps order (fresh first). */
 export function capPins(list, max) {
   const n = Number(max);
   if (!Number.isFinite(n) || n < 1) return list;
   return list.length <= n ? list : list.slice(0, n);
 }
 
-/** Today's old-archive window only (no yesterday overlap). day is 0-based from START_DATE. */
 export function oldBatchQuery(day, perDay) {
   const d = Math.max(0, Number(day) || 0);
   const p = Math.max(1, Number(perDay) || 1);
@@ -57,20 +84,59 @@ export function oldBatchQuery(day, perDay) {
   };
 }
 
-export function images(html, max) {
+/** True if tag looks like logo/icon/avatar or declared tiny. */
+export function isTinyOrIcon(tag) {
+  const cls = (tag.match(/\sclass\s*=\s*["']([^"']+)["']/i)?.[1] || '').toLowerCase();
+  if (/\b(icon|logo|emoji|smiley|avatar|sprite|badge|button|tracking|pixel)\b/.test(cls)) return true;
+  for (const a of ['width', 'height']) {
+    const v = tag.match(new RegExp('\\s' + a + '\\s*=\\s*["\']?(\\d+)(?![\\d%])', 'i'))?.[[1]];
+    // fix typo - use [1]
+  }
+  for (const a of ['width', 'height']) {
+    const v = tag.match(new RegExp('\\s' + a + '\\s*=\\s*["\']?(\\d+)(?![\\d%])', 'i'))?.[1];
+    if (v && Number(v) > 0 && Number(v) < 150) return true;
+  }
+  const style = tag.match(/\sstyle\s*=\s*["']([^"']+)["']/i)?.[1] || '';
+  const sw = style.match(/(?:^|;)\s*width\s*:\s*(\d+)px/i)?.[1];
+  const sh = style.match(/(?:^|;)\s*height\s*:\s*(\d+)px/i)?.[1];
+  if (sw && Number(sw) < 150) return true;
+  if (sh && Number(sh) < 150) return true;
+  return false;
+}
+
+/**
+ * Extract pin-safe image URLs from HTML.
+ * opts: { site, extraAllow, allowExternal } — allowExternal true only for tests/emergency
+ */
+export function images(html, max, opts = {}) {
   const out = new Set();
+  const allowExternal = opts.allowExternal === true;
   for (const [tag] of html.matchAll(/<img\b[^>]*>/gi)) {
-    const src = source(tag);
-    if (!src || !/^(https?:)?\/\//.test(src) || /\.gif(\?|$)|emoji|smiley/i.test(src)) continue;
-    const small = ['width', 'height'].some(a => {
-      const v = tag.match(new RegExp('\\s' + a + '\\s*=\\s*["\']?(\\d+)(?![\\d%])', 'i'))?.[1];
-      return v && Number(v) < 100;
-    });
-    if (small) continue;
-    let url = decode(src).replace(/^\/\//, 'https://');
-    if (/googleusercontent\.com|bp\.blogspot\.com/.test(url)) {
-      url = url.replace(/\/(s\d+|w\d+-h\d+)(-[a-z0-9-]+)?\//, '/s1600/')
-        .replace(/=(s\d+|w\d+-h\d+)(-[a-z0-9-]+)?$/, '=s1600');
+    const raw = source(tag);
+    if (!raw) continue;
+    // data-URI, svg, gif, emoji paths
+    if (/^data:/i.test(raw)) continue;
+    if (/\.svg(\?|$)/i.test(raw) || /[?&]format=svg\b/i.test(raw)) continue;
+    if (/\.gif(\?|$)/i.test(raw) || /emoji|smiley/i.test(raw)) continue;
+    if (!/^(https?:)?\/\//i.test(raw)) continue; // relative without host skipped (no base)
+    if (isTinyOrIcon(tag)) continue;
+
+    let url = decode(raw).replace(/^\/\//, 'https://');
+    // strip accidental XML entities left in attrs
+    url = url.replace(/&amp;/g, '&');
+
+    if (!allowExternal && !allowedImageHost(url, opts.site || '', opts.extraAllow || '')) continue;
+
+    if (/googleusercontent\.com|bp\.blogspot\.com|blogspot\.com/.test(url)) {
+      // skip known tiny blogger thumbs in path
+      const tinyPath = url.match(/\/s(\d+)\//);
+      if (tinyPath && Number(tinyPath[1]) > 0 && Number(tinyPath[1]) < 200) {
+        url = url.replace(/\/s\d+\//, '/s1600/');
+      } else {
+        url = url.replace(/\/(s\d+|w\d+-h\d+)(-[a-z0-9-]+)?\//, '/s1600/')
+          .replace(/=(s\d+|w\d+-h\d+)(-[a-z0-9-]+)?$/, '=s1600');
+      }
+      url = url.replace(/\/s\d+\//, '/s1600/').replace(/=s\d+$/, '=s1600');
     }
     out.add(url);
     if (out.size >= max) break;
@@ -78,7 +144,7 @@ export function images(html, max) {
   return [...out];
 }
 
-export function items(entries, maxImages) {
+export function items(entries, maxImages, opts = {}) {
   return entries.flatMap(p => {
     const html = p.content?.$t || p.summary?.$t || '';
     const link = p.link?.find(l => l.rel === 'alternate')?.href;
@@ -86,8 +152,8 @@ export function items(entries, maxImages) {
     const title = cut(plain(p.title?.$t || ''), 100);
     const tags = (p.category || []).map(c => c.term).slice(0, 5).join(', ');
     const desc = cut([cut(plain(html), 350), tags && 'Topics: ' + tags].filter(Boolean).join(' '), 500);
-    const alts = altTexts(html);
-    return images(html, maxImages).map((img) => ({
+    const alts = altTexts(html, opts);
+    return images(html, maxImages, opts).map((img) => ({
       title: goodAlt(alts.get(img)) ? cut(alts.get(img), 100) : title,
       img,
       desc: alts.get(img) ? cut(alts.get(img) + '. ' + desc, 500) : desc,
@@ -111,33 +177,32 @@ export default {
     if (!match) return new Response('Use /feed.xml or /feed/LABEL.xml', { status: 404 });
     try {
       const label = match[1] ? decodeURIComponent(match[1]) : (env.ONLY_LABEL || '');
-      // POSTS_PER_DAY = how many OLD posts to rotate in per calendar day (not pin count)
       const perDay = Math.max(1, Number(env.POSTS_PER_DAY || 3));
       const maxImages = Math.max(1, Number(env.MAX_IMAGES_PER_POST || 50));
-      // hard cap on RSS items (pins). Pinterest ~200/day
       const pinCap = Math.max(1, Number(env.MAX_PINS_PER_FEED || 200));
-      // new posts since START_DATE (configurable; was hard-coded 25)
       const freshMax = Math.max(1, Number(env.FRESH_MAX_POSTS || 25));
       const start = env.START_DATE + 'T00:00:00Z';
       const day = Math.max(0, Math.floor((Date.now() - Date.parse(start)) / 86400000));
+      const imgOpts = {
+        site: env.SITE || '',
+        extraAllow: env.IMAGE_HOST_ALLOW || '',
+        allowExternal: String(env.ALLOW_EXTERNAL_IMAGES || '') === '1',
+      };
 
       const fresh = await posts(env, label, {
         'published-min': start,
         'max-results': String(freshMax),
       });
-      // only TODAY's old batch — no yesterday overlap (was perDay * 2)
       const old = await posts(env, label, {
         'published-max': start,
         ...oldBatchQuery(day, perDay),
       });
 
-      // Pinterest publishes oldest pubDate first; stamp old batch with "now"
-      // so real-dated fresh items pin before archive items
       const now = new Date().toUTCString();
       const list = capPins(
         dedupePins([
-          ...items(fresh, maxImages),
-          ...items(old, maxImages).map(x => ({ ...x, date: now })),
+          ...items(fresh, maxImages, imgOpts),
+          ...items(old, maxImages, imgOpts).map(x => ({ ...x, date: now })),
         ]),
         pinCap,
       );

@@ -17,3 +17,8 @@ MAX_PINS_PER_FEED = "200"
 FRESH_MAX_POSTS = "25"
 # শুধু এক লেবেল চাইলে নাম দিন
 ONLY_LABEL = ""
+
+# Extra image hosts (comma-separated). Default: only Blogger/Google/SITE.
+IMAGE_HOST_ALLOW = ""
+# Emergency only: set "1" to allow all https images (not recommended)
+ALLOW_EXTERNAL_IMAGES = "0"

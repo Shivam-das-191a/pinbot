@@ -21,7 +21,9 @@
 - MAX_IMAGES_PER_POST: প্রতি পোস্টে সর্বোচ্চ ছবি
 - Pinterest দিনে সর্বোচ্চ ২০০ পিন নেয়
 
-অনুমতি নেই এমন ছবি পিন করবেন না।
+ডিফল্টে শুধু Blogger/Google/নিজের ডোমেইনের ছবি পিন হয় (বাইরের hotlink বাদ)।
+অতিরিক্ত হোস্ট: IMAGE_HOST_ALLOW=cdn.example.com
+জরুরি ছাড়: ALLOW_EXTERNAL_IMAGES=1 (DMCA ঝুঁকি)।
 
 ## ভালো SEO
 পোস্টের প্রতিটা ছবিতে ইংরেজি alt text দিন। সেটা পিনের বর্ণনায় যাবে।
