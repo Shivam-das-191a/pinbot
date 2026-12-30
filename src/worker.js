@@ -383,10 +383,14 @@ async function handleImageProxy(request) {
     return new Response('Bad image URL', { status: 400 });
   }
   try {
+    let referer = 'https://www.google.com/';
+    try { referer = new URL(target).origin + '/'; } catch { /* ignore */ }
     const upstream = await fetch(target, {
       headers: {
-        'user-agent': 'Mozilla/5.0 (compatible; PinBot/1.0; +https://pins.shivam-das.online/)',
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        'accept-language': 'en-US,en;q=0.9',
+        'referer': referer,
       },
       redirect: 'follow',
       cf: { cacheTtl: 86400, cacheEverything: true },
