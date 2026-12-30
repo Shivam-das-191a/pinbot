@@ -38,3 +38,7 @@ const [newDate, oldDate] = [...xmlOut.matchAll(/<pubDate>(.*?)<\/pubDate>/g)].ma
 assert.ok(xmlOut.indexOf('newpost') < xmlOut.indexOf('oldpost'));
 assert.ok(newDate < oldDate);
 console.error('NEW FIRST TEST PASSED');
+
+const pics = items([{ ...entry, content: { $t: '<img alt="Red sports car on a road" src="https://x.com/1.jpg"><img alt="IMG_2041.jpg" src="https://x.com/2.jpg"><img src="https://x.com/3.jpg">' } }], 5);
+assert.deepEqual(pics.map(x => x.title), ['Red sports car on a road', 'A & B', 'A & B']);
+console.error('PIN TITLE TEST PASSED');

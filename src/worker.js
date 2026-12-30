@@ -24,6 +24,10 @@ function altTexts(html) {
   return map;
 }
 
+// use alt text as the pin title only if it reads like real words
+const goodAlt = a => !!a && a.length >= 15 && a.trim().split(/\s+/).length >= 3
+  && !/\.(jpe?g|png|webp)$/i.test(a);
+
 export function images(html, max) {
   const out = new Set();
   for (const [tag] of html.matchAll(/<img\b[^>]*>/gi)) {
@@ -55,7 +59,8 @@ export function items(entries, maxImages) {
     const desc = cut([cut(plain(html), 350), tags && 'Topics: ' + tags].filter(Boolean).join(' '), 500);
     const alts = altTexts(html);
     return images(html, maxImages).map((img, i) => ({
-      title, img,
+      title: goodAlt(alts.get(img)) ? cut(alts.get(img), 100) : title,
+      img,
       desc: alts.get(img) ? cut(alts.get(img) + '. ' + desc, 500) : desc,
       link: i ? link + '?pin=' + (i + 1) : link,
       date: new Date(p.published.$t).toUTCString(),
