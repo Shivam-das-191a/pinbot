@@ -455,23 +455,37 @@ async function buildTracker(env, request) {
   let feedCount = null;
   let feedUniquePosts = null;
   let feedOk = false;
+  let freshOk = false;
+  let oldOk = false;
+  let feedErr = null;
   try {
-    const origin = workerOrigin(request, env);
-    const fr = await fetch(origin + '/feed.xml', { headers: { 'cache-control': 'no-cache' } });
-    feedOk = fr.ok;
-    if (fr.ok) {
-      const xmlText = await fr.text();
-      const itemBlocks = xmlText.match(/<item>[\s\S]*?<\/item>/g) || [];
-      feedCount = itemBlocks.length;
-      const links = new Set();
-      for (const b of itemBlocks) {
-        const m = b.match(/<link>([^<]+)<\/link>/);
-        if (m) links.add(m[1].trim());
-      }
-      feedUniquePosts = links.size;
+    const label = normalizeLabel(env.ONLY_LABEL || '');
+    const start = startDate + 'T00:00:00Z';
+    const timeoutMs = Math.max(3000, Number(env.BLOGGER_TIMEOUT_MS || 12000));
+    const allowExt = String(env.ALLOW_EXTERNAL_IMAGES ?? '1') !== '0';
+    const imgOpts = {
+      site: env.SITE || '',
+      extraAllow: env.IMAGE_HOST_ALLOW || '',
+      allowExternal: allowExt,
+    };
+    const [freshRes, oldRes] = await Promise.all([
+      posts(env, label, { 'published-min': start, 'max-results': String(freshMax) }, { timeoutMs }),
+      posts(env, label, { 'published-max': start, ...oldBatch }, { timeoutMs }),
+    ]);
+    freshOk = !!freshRes.ok;
+    oldOk = !!oldRes.ok;
+    if (freshRes.ok || oldRes.ok) {
+      const list = capPins(dedupePins([
+        ...items(freshRes.ok ? freshRes.entries : [], maxImages, imgOpts),
+        ...items(oldRes.ok ? oldRes.entries : [], maxImages, imgOpts),
+      ]), pinCap);
+      feedCount = list.length;
+      feedUniquePosts = new Set(list.map(x => x.link)).size;
+      feedOk = true;
     }
-  } catch {
+  } catch (e) {
     feedOk = false;
+    feedErr = String(e && (e.message || e) || e).slice(0, 200);
   }
 
   const totalPosts = await bloggerTotalPosts(env);
@@ -491,6 +505,9 @@ async function buildTracker(env, request) {
       items: feedCount,
       uniquePosts: feedUniquePosts,
       cap: pinCap,
+      freshOk,
+      oldOk,
+      err: feedErr,
     },
     schedule: {
       startDate,
